@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -149,7 +148,7 @@ func (m *fileStore) getDB(database, table string) (*fileHandle, error) {
 	return fd, nil
 }
 
-func (m *fileStore) list(fd *fileHandle, limit, offset uint) []string {
+func (m *fileStore) list(fd *fileHandle) []string {
 	var allItems []string
 
 	_ = fd.db.View(func(tx *bolt.Tx) error {
@@ -183,22 +182,7 @@ func (m *fileStore) list(fd *fileHandle, limit, offset uint) []string {
 		return nil
 	})
 
-	allKeys := make([]string, len(allItems))
-
-	copy(allKeys, allItems)
-
-	if limit != 0 || offset != 0 {
-		sort.Slice(allKeys, func(i, j int) bool { return allKeys[i] < allKeys[j] })
-		min := func(i, j uint) uint {
-			if i < j {
-				return i
-			}
-			return j
-		}
-		return allKeys[offset:min(limit, uint(len(allKeys)))]
-	}
-
-	return allKeys
+	return allItems
 }
 
 func (m *fileStore) get(fd *fileHandle, k string) (*Record, error) {
@@ -321,7 +305,7 @@ func (m *fileStore) Read(key string, opts ...ReadOption) ([]*Record, error) {
 	// TODO: do range scan here rather than listing all keys
 	if readOpts.Prefix || readOpts.Suffix {
 		// list the keys
-		k := m.list(fd, readOpts.Limit, readOpts.Offset)
+		k := m.list(fd)
 
 		// check for prefix and suffix
 		for _, v := range k {
@@ -333,6 +317,9 @@ func (m *fileStore) Read(key string, opts ...ReadOption) ([]*Record, error) {
 			}
 			keys = append(keys, v)
 		}
+
+		// apply limit and offset to the filtered keys
+		keys = paginate(keys, readOpts.Limit, readOpts.Offset)
 	} else {
 		keys = []string{key}
 	}
@@ -403,7 +390,7 @@ func (m *fileStore) List(opts ...ListOption) ([]string, error) {
 	}
 
 	// TODO apply prefix/suffix in range query
-	allKeys := m.list(fd, listOptions.Limit, listOptions.Offset)
+	allKeys := m.list(fd)
 
 	if len(listOptions.Prefix) > 0 {
 		var prefixKeys []string
@@ -425,7 +412,7 @@ func (m *fileStore) List(opts ...ListOption) ([]string, error) {
 		allKeys = suffixKeys
 	}
 
-	return allKeys, nil
+	return paginate(allKeys, listOptions.Limit, listOptions.Offset), nil
 }
 
 func (m *fileStore) String() string {

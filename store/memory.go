@@ -119,7 +119,7 @@ func (m *memoryStore) delete(prefix, key string) {
 	m.store.Delete(key)
 }
 
-func (m *memoryStore) list(prefix string, limit, offset uint) []string {
+func (m *memoryStore) list(prefix string) []string {
 	allItems := m.store.Items()
 	foundKeys := make([]string, 0, len(allItems))
 
@@ -130,18 +130,29 @@ func (m *memoryStore) list(prefix string, limit, offset uint) []string {
 		foundKeys = append(foundKeys, strings.TrimPrefix(k, prefix+"/"))
 	}
 
-	if limit != 0 || offset != 0 {
-		sort.Slice(foundKeys, func(i, j int) bool { return foundKeys[i] < foundKeys[j] })
-		min := func(i, j uint) uint {
-			if i < j {
-				return i
-			}
-			return j
-		}
-		return foundKeys[offset:min(offset+limit, uint(len(foundKeys)))]
+	return foundKeys
+}
+
+// paginate returns at most limit keys after skipping the first offset, in key
+// order. A zero limit means no limit. Out of range values never panic.
+func paginate(keys []string, limit, offset uint) []string {
+	if limit == 0 && offset == 0 {
+		return keys
 	}
 
-	return foundKeys
+	sort.Strings(keys)
+
+	n := uint(len(keys))
+	if offset > n {
+		offset = n
+	}
+
+	end := n
+	if limit > 0 && limit < n-offset {
+		end = offset + limit
+	}
+
+	return keys[offset:end]
 }
 
 func (m *memoryStore) Close() error {
@@ -172,7 +183,7 @@ func (m *memoryStore) Read(key string, opts ...ReadOption) ([]*Record, error) {
 
 	// Handle Prefix / suffix
 	if readOpts.Prefix || readOpts.Suffix {
-		k := m.list(prefix, 0, 0)
+		k := m.list(prefix)
 
 		// First, filter by prefix/suffix to get all matching keys
 		var matchingKeys []string
@@ -189,19 +200,7 @@ func (m *memoryStore) Read(key string, opts ...ReadOption) ([]*Record, error) {
 		}
 
 		// Then apply limit and offset to the filtered results
-		limit := int(readOpts.Limit)
-		offset := int(readOpts.Offset)
-
-		if offset > len(matchingKeys) {
-			offset = len(matchingKeys)
-		}
-
-		endIdx := offset + limit
-		if endIdx > len(matchingKeys) || limit == 0 {
-			endIdx = len(matchingKeys)
-		}
-
-		keys = matchingKeys[offset:endIdx]
+		keys = paginate(matchingKeys, readOpts.Limit, readOpts.Offset)
 	} else {
 		keys = []string{key}
 	}
@@ -280,7 +279,7 @@ func (m *memoryStore) List(opts ...ListOption) ([]string, error) {
 	}
 
 	prefix := m.prefix(listOptions.Database, listOptions.Table)
-	keys := m.list(prefix, listOptions.Limit, listOptions.Offset)
+	keys := m.list(prefix)
 
 	if len(listOptions.Prefix) > 0 {
 		var prefixKeys []string
@@ -302,5 +301,5 @@ func (m *memoryStore) List(opts ...ListOption) ([]string, error) {
 		keys = suffixKeys
 	}
 
-	return keys, nil
+	return paginate(keys, listOptions.Limit, listOptions.Offset), nil
 }
